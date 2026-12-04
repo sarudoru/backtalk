@@ -227,12 +227,13 @@ ${params.userContext || 'General consumer support or negotiation call in Califor
 VERIFIED CONSUMER LAW REFERENCE (cite ONLY if genuinely applicable):
 ${statuteContext}
 
-Output ONLY valid JSON:
+Output ONLY valid JSON with "speakerGuess" FIRST:
 {
+  "speakerGuess": "consumer" | "company",
   "shouldUpdate": boolean,
   "tacticTitle": "Short 2-4 word calm label (Title Case, e.g. 'Policy Deflection' or 'Deadline Violation')",
-  "whatTheyAreDoing": "1-2 clear sentences explaining what the other party is trying to achieve or deflect.",
-  "whatToSay": "1-2 calm, firm, natural spoken sentences to respond with.",
+  "whatTheyAreDoing": "1-2 clear sentences explaining what the company/landlord is trying to achieve or deflect.",
+  "whatToSay": "1-2 calm, firm, natural spoken sentences for the CONSUMER to respond with.",
   "lawReference": "Exact verified citation string if applicable, otherwise null",
   "whisperHook": "4-6 word quiet cue"
 }`;
@@ -240,16 +241,19 @@ Output ONLY valid JSON:
   const userPrompt = `RECENT CONVERSATION:
 ${recentTurns || '(Call just began)'}
 
-LATEST UTTERANCE (${params.latestSpeaker === 'rep' ? 'OTHER PARTY' : 'USER'}):
+LATEST SPOKEN LINE (determine from the words alone whether this is the CONSUMER or the COMPANY/LANDLORD):
 "${clean}"
 
-Evaluate carefully and return JSON.`;
+Return JSON now.`;
 
   const { text, engineLabel } = await callFastestJSON(systemInstruction, userPrompt, params.engine || 'auto');
   const parsed = JSON.parse(text);
 
+  // Hard deterministic guard: NEVER advise against or answer the consumer's own lines!
+  const isCompanySpeaking = parsed.speakerGuess === 'company';
+
   return {
-    shouldUpdate: Boolean(parsed.shouldUpdate),
+    shouldUpdate: isCompanySpeaking && Boolean(parsed.shouldUpdate),
     tacticTitle: parsed.tacticTitle || '',
     whatTheyAreDoing: parsed.whatTheyAreDoing || '',
     whatToSay: parsed.whatToSay || '',
