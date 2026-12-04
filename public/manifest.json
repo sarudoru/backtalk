@@ -1,0 +1,9 @@
+{
+  "name": "BACKTALK",
+  "short_name": "BACKTALK",
+  "description": "Real-time legal counter-counsel & live teleprompter for consumer calls",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FAF9F7",
+  "theme_color": "#FAF9F7"
+}
