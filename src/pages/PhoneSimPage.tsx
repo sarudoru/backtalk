@@ -56,6 +56,7 @@ export const PhoneSimPage: React.FC = () => {
   const speakingRef = useRef(false);
   speakingRef.current = audioPlayer.isSpeaking;
   const busyRef = useRef(false);
+  const cooldownUntilRef = useRef(0);
 
   const preset = PRESETS[selectedIdx];
 
@@ -100,6 +101,7 @@ export const PhoneSimPage: React.FC = () => {
           scenarioId: preset.id,
           mode: 'rep',
         });
+        cooldownUntilRef.current = Date.now() + 350;
         setStatusText('Listening…');
       } catch {
         setStatusText('Listening…');
@@ -112,16 +114,18 @@ export const PhoneSimPage: React.FC = () => {
 
   const liveAudio = useLiveAudio({
     onInterim: (txt) => {
-      if (speakingRef.current || busyRef.current) return;
+      if (speakingRef.current || busyRef.current || Date.now() < cooldownUntilRef.current) return;
       setInterim(txt);
     },
     onFinal: (txt) => {
-      if (speakingRef.current || busyRef.current) return;
+      if (speakingRef.current || busyRef.current || Date.now() < cooldownUntilRef.current) return;
       void handleCallerSpoke(txt);
     },
   });
 
   const startCall = async () => {
+    // Synchronously unlock iOS Safari Web Audio inside the tap gesture so ALL turns voice reliably!
+    audioPlayer.unlock();
     setInCall(true);
     setSeconds(0);
     setHistory([]);
@@ -139,6 +143,7 @@ export const PhoneSimPage: React.FC = () => {
       scenarioId: preset.id,
       mode: 'rep',
     });
+    cooldownUntilRef.current = Date.now() + 350;
     setStatusText('Listening…');
   };
 
