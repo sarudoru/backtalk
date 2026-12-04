@@ -1,35 +1,42 @@
 import { useCallback, useRef, useState } from 'react';
 import type { ScenarioId } from '../types';
 
-// Bulletproof iOS Safari + Desktop audio player using a single user-gesture-unlocked AudioContext.
-// Unlike `new Audio(url).play()`, an unlocked AudioContext keeps working inside async WebSocket callbacks!
+// Tiny 44-byte valid silent WAV data URI used to permanently unlock a single <audio> element on iOS Safari.
+const SILENT_WAV_DATA_URI =
+  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+
+// Single reusable <audio playsinline> element unlocked on user tap.
+// Works reliably across async turns on iOS Safari AND routes to loud speaker when mic is paused.
 export function useAudioPlayer() {
   const [isSpeaking, setIsSpeaking] = useState(false);
-  const ctxRef = useRef<AudioContext | null>(null);
-  const sourceRef = useRef<AudioBufferSourceNode | null>(null);
-  const fallbackAudioRef = useRef<HTMLAudioElement | null>(null);
+  const [audioBlocked, setAudioBlocked] = useState(false);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const objectUrlRef = useRef<string | null>(null);
 
-  // MUST be called synchronously inside a button click/tap handler (e.g. "Call") on iOS Safari
+  const ensureAudioEl = () => {
+    if (!audioRef.current) {
+      const el = document.createElement('audio');
+      el.setAttribute('playsinline', 'true');
+      el.setAttribute('webkit-playsinline', 'true');
+      el.preload = 'auto';
+      audioRef.current = el;
+    }
+    return audioRef.current;
+  };
+
+  // MUST be called synchronously inside the Call button tap handler!
   const unlock = useCallback(() => {
     try {
-      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-      if (!ctxRef.current) {
-        ctxRef.current = new AudioCtx();
-      }
-      if (ctxRef.current.state === 'suspended') {
-        void ctxRef.current.resume();
-      }
-      // Play 1-frame silent buffer to permanently unlock iOS Web Audio output for this session
-      const silent = ctxRef.current.createBuffer(1, 1, 22050);
-      const src = ctxRef.current.createBufferSource();
-      src.buffer = silent;
-      src.connect(ctxRef.current.destination);
-      src.start(0);
-
-      // Also prime a single reusable HTMLAudioElement as backup
-      if (!fallbackAudioRef.current) {
-        fallbackAudioRef.current = new Audio();
-        fallbackAudioRef.current.setAttribute('playsinline', 'true');
+      const el = ensureAudioEl();
+      el.src = SILENT_WAV_DATA_URI;
+      el.volume = 1.0;
+      const p = el.play();
+      if (p) {
+        p.then(() => {
+          el.pause();
+          el.currentTime = 0;
+          setAudioBlocked(false);
+        }).catch(() => {});
       }
     } catch {
       // ignore
@@ -37,28 +44,34 @@ export function useAudioPlayer() {
   }, []);
 
   const stop = useCallback(() => {
-    if (sourceRef.current) {
+    if (audioRef.current) {
       try {
-        sourceRef.current.onended = null;
-        sourceRef.current.stop();
-        sourceRef.current.disconnect();
-      } catch {
-        // ignore
-      }
-      sourceRef.current = null;
-    }
-    if (fallbackAudioRef.current) {
-      try {
-        fallbackAudioRef.current.pause();
-        fallbackAudioRef.current.currentTime = 0;
+        audioRef.current.onended = null;
+        audioRef.current.onerror = null;
+        audioRef.current.pause();
+        audioRef.current.currentTime = 0;
       } catch {
         // ignore
       }
     }
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
+    if (objectUrlRef.current) {
+      URL.revokeObjectURL(objectUrlRef.current);
+      objectUrlRef.current = null;
     }
     setIsSpeaking(false);
+  }, []);
+
+  const replayLast = useCallback(async () => {
+    const el = audioRef.current;
+    if (!el || !el.src || el.src === SILENT_WAV_DATA_URI) return;
+    setAudioBlocked(false);
+    setIsSpeaking(true);
+    try {
+      el.currentTime = 0;
+      await el.play();
+    } catch {
+      setIsSpeaking(false);
+    }
   }, []);
 
   const speak = useCallback(
@@ -70,6 +83,7 @@ export function useAudioPlayer() {
     }): Promise<void> => {
       stop();
       setIsSpeaking(true);
+      setAudioBlocked(false);
 
       try {
         const t0 = performance.now();
@@ -86,38 +100,33 @@ export function useAudioPlayer() {
         if (!res.ok) throw new Error(`TTS HTTP ${res.status}`);
 
         const headerMs = Number(res.headers.get('X-TTS-Latency-Ms'));
-        const arrayBuf = await res.arrayBuffer();
+        const blob = await res.blob();
         const latencyMs = headerMs || Math.round(performance.now() - t0);
         params.onLatency?.(latencyMs);
 
-        // Primary path: Unlocked Web Audio API (100% reliable on iOS Safari across async turns!)
-        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-        if (!ctxRef.current) {
-          ctxRef.current = new AudioCtx();
-        }
-        const ctx = ctxRef.current;
-        if (ctx.state === 'suspended') {
-          await ctx.resume();
-        }
+        const url = URL.createObjectURL(blob);
+        objectUrlRef.current = url;
 
-        // Slice buffer so decodeAudioData gets an owned copy (required by Safari)
-        const decoded = await ctx.decodeAudioData(arrayBuf.slice(0));
-        const source = ctx.createBufferSource();
-        const gain = ctx.createGain();
-        gain.gain.value = params.mode === 'whisper' ? 0.55 : 1.0;
-
-        source.buffer = decoded;
-        source.connect(gain);
-        gain.connect(ctx.destination);
-        sourceRef.current = source;
+        const el = ensureAudioEl();
+        el.volume = params.mode === 'whisper' ? 0.55 : 1.0;
+        el.src = url;
+        el.load();
 
         await new Promise<void>((resolve) => {
-          source.onended = () => {
-            sourceRef.current = null;
+          el.onended = () => {
             setIsSpeaking(false);
             resolve();
           };
-          source.start(0);
+          el.onerror = () => {
+            setIsSpeaking(false);
+            resolve();
+          };
+          el.play().catch((err) => {
+            console.error('[useAudioPlayer] play() blocked:', err);
+            setAudioBlocked(true);
+            setIsSpeaking(false);
+            resolve();
+          });
         });
       } catch (err) {
         console.error('[useAudioPlayer] Playback error:', err);
@@ -127,5 +136,5 @@ export function useAudioPlayer() {
     [stop]
   );
 
-  return { isSpeaking, unlock, speak, stop };
+  return { isSpeaking, audioBlocked, unlock, speak, stop, replayLast };
 }

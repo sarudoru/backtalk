@@ -57,6 +57,10 @@ export const PhoneSimPage: React.FC = () => {
   speakingRef.current = audioPlayer.isSpeaking;
   const busyRef = useRef(false);
   const cooldownUntilRef = useRef(0);
+  const liveAudioRef = useRef<{ start: () => Promise<void>; stop: () => void }>({
+    start: async () => {},
+    stop: () => {},
+  });
 
   const preset = PRESETS[selectedIdx];
 
@@ -80,6 +84,9 @@ export const PhoneSimPage: React.FC = () => {
       const nextHist = [...historyRef.current, { role: 'caller' as const, text: clean }];
       setHistory(nextHist);
 
+      // Pause mic tracks BEFORE playing audio so iOS Safari routes audio to full loud speaker (not quiet earpiece)
+      liveAudioRef.current.stop();
+
       try {
         const res = await fetch('/api/phone-sim', {
           method: 'POST',
@@ -101,10 +108,12 @@ export const PhoneSimPage: React.FC = () => {
           scenarioId: preset.id,
           mode: 'rep',
         });
-        cooldownUntilRef.current = Date.now() + 350;
+        cooldownUntilRef.current = Date.now() + 300;
         setStatusText('Listening…');
+        await liveAudioRef.current.start();
       } catch {
         setStatusText('Listening…');
+        await liveAudioRef.current.start();
       } finally {
         busyRef.current = false;
       }
@@ -122,18 +131,17 @@ export const PhoneSimPage: React.FC = () => {
       void handleCallerSpoke(txt);
     },
   });
+  liveAudioRef.current = liveAudio;
 
   const startCall = async () => {
-    // Synchronously unlock iOS Safari Web Audio inside the tap gesture so ALL turns voice reliably!
+    // Synchronously unlock reusable <audio> element inside the tap gesture BEFORE any await!
     audioPlayer.unlock();
     setInCall(true);
     setSeconds(0);
     setHistory([]);
     setLastAgentLine('');
-    setStatusText('Connecting…');
-    await liveAudio.start();
 
-    // Natural phone pickup greeting (not a scripted rant!)
+    // Speak greeting BEFORE starting getUserMedia so iOS Safari plays out of the LOUD speaker!
     const greeting = `Hello, this is ${preset.name} with ${preset.org}. How can I help you?`;
     setHistory([{ role: 'agent', text: greeting }]);
     setLastAgentLine(greeting);
@@ -143,8 +151,10 @@ export const PhoneSimPage: React.FC = () => {
       scenarioId: preset.id,
       mode: 'rep',
     });
-    cooldownUntilRef.current = Date.now() + 350;
+
+    cooldownUntilRef.current = Date.now() + 300;
     setStatusText('Listening…');
+    await liveAudio.start();
   };
 
   const endCall = () => {
@@ -209,6 +219,23 @@ export const PhoneSimPage: React.FC = () => {
             <p style={{ fontSize: 15, lineHeight: 1.5, color: 'rgba(255,255,255,0.82)' }}>
               “{lastAgentLine}”
             </p>
+          )}
+          {audioPlayer.audioBlocked && (
+            <button
+              onClick={() => void audioPlayer.replayLast()}
+              style={{
+                padding: '8px 16px',
+                borderRadius: 999,
+                border: '1px solid rgba(255,255,255,0.25)',
+                background: 'rgba(255,255,255,0.14)',
+                color: '#ffffff',
+                fontSize: 13,
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              Tap to hear audio
+            </button>
           )}
           {interim && (
             <p style={{ fontSize: 13, color: 'rgba(165,180,252,0.85)', fontStyle: 'italic' }}>
